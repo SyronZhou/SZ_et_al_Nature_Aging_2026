@@ -435,7 +435,8 @@ specific to the HRS and ELSA variable names and would need rewriting. The
 analysis notebooks are not: they consume a single person-wave table with the
 columns `id`, `year`, `age`, `dementia`, `hearing_loss`, `vision_overall`,
 `Frailty_status`, `FI_score`, and the covariate set, plus an optional mortality
-table. Any cohort reshaped into that schema — the schema
+table. The HRS multi-state notebook also reads `cogtot27` (the Langa–Weir cognition score)
+to identify interviewed waves. Any cohort reshaped into that schema — the schema
 `demo/simulate_demo_data.R` documents — can be run through the same models.
 
 ### Run time on the real data

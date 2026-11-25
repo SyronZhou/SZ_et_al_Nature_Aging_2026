@@ -210,62 +210,77 @@ cat("Deaths with no usable date:",
 # Summary
 # HRS — EXCLUSION FLOW WITH DEMENTIA ACCOUNTING
 ```{r}
+wave_flags <- hrs_long %>%
+  transmute(
+    hhidpn       = as.character(hhidpn),
+    year         = as.integer(year),
+    dem_assessed = !is.na(dementia),
+    interviewed  = !is.na(dementia) | !is.na(hearing_loss) |
+                   !is.na(vision_overall) | !is.na(Frailty_status) |
+                   !is.na(cogtot27) | !is.na(FI_score)
+  )
+
+hrs_flagged <- hrs_long_fixed %>%
+  mutate(hhidpn = as.character(hhidpn), year = as.integer(year)) %>%
+  left_join(wave_flags, by = c("hhidpn", "year"))
+stopifnot(nrow(hrs_flagged) == nrow(hrs_long_fixed))
+
 # Step 0: Total pool
-all_ids <- hrs_long_fixed %>%
+all_ids <- hrs_flagged %>%
   group_by(hhidpn) %>%
   summarise(ever_dem = as.integer(any(dementia == 1, na.rm = TRUE)), .groups = "drop")
 
 n_total   <- nrow(all_ids)
 dem_total <- sum(all_ids$ever_dem)
 
-# Step 1: In baseline window
-ids_s1 <- hrs_long_fixed %>%
-  filter(year >= baseline_start, year <= baseline_end) %>%
+# Step 1: Interviewed in the baseline window
+ids_s1 <- hrs_flagged %>%
+  filter(year >= baseline_start, year <= baseline_end, interviewed) %>%
   distinct(hhidpn)
 ids_excl_s1 <- all_ids %>% anti_join(ids_s1, by = "hhidpn")
 dem_excl_s1 <- sum(ids_excl_s1$ever_dem)
 
-# Step 2: Age >= 50
-ids_s2 <- hrs_long_fixed %>%
-  filter(year >= baseline_start, year <= baseline_end,
+# Step 2: Age >= 50 at an interviewed wave
+ids_s2 <- hrs_flagged %>%
+  filter(year >= baseline_start, year <= baseline_end, interviewed,
          !is.na(age), age >= 50) %>%
   distinct(hhidpn)
 ids_excl_s2 <- ids_s1 %>% anti_join(ids_s2, by = "hhidpn")
 dem_excl_s2 <- sum(all_ids %>% semi_join(ids_excl_s2, by = "hhidpn") %>% pull(ever_dem))
 
-# Step 3a: Dementia status assessed at baseline
-ids_s3a <- hrs_long_fixed %>%
+# Step 3a: Dementia status assessed at baseline (observed, not carried forward)
+ids_s3a <- hrs_flagged %>%
   filter(year >= baseline_start, year <= baseline_end,
          !is.na(age), age >= 50,
-         !is.na(dementia)) %>%
+         dem_assessed) %>%
   distinct(hhidpn)
 ids_excl_s3a <- ids_s2 %>% anti_join(ids_s3a, by = "hhidpn")
 dem_excl_s3a <- sum(all_ids %>% semi_join(ids_excl_s3a, by = "hhidpn") %>% pull(ever_dem))
 
 # Step 3b: Dementia-free at baseline (excluded here = prevalent dementia)
-ids_s3 <- hrs_long_fixed %>%
+ids_s3 <- hrs_flagged %>%
   filter(year >= baseline_start, year <= baseline_end,
          !is.na(age), age >= 50,
-         !is.na(dementia), dementia == 0) %>%
+         dem_assessed, dementia == 0) %>%
   distinct(hhidpn)
 ids_excl_s3 <- ids_s3a %>% anti_join(ids_s3, by = "hhidpn")
 dem_excl_s3 <- sum(all_ids %>% semi_join(ids_excl_s3, by = "hhidpn") %>% pull(ever_dem))
 
 # Step 4: Non-missing hearing_loss at baseline
-ids_s4 <- hrs_long_fixed %>%
+ids_s4 <- hrs_flagged %>%
   filter(year >= baseline_start, year <= baseline_end,
          !is.na(age), age >= 50,
-         !is.na(dementia), dementia == 0,
+         dem_assessed, dementia == 0,
          !is.na(hearing_loss)) %>%
   distinct(hhidpn)
 ids_excl_s4 <- ids_s3 %>% anti_join(ids_s4, by = "hhidpn")
 dem_excl_s4 <- sum(all_ids %>% semi_join(ids_excl_s4, by = "hhidpn") %>% pull(ever_dem))
 
 # Step 5: Non-missing vision_overall at baseline
-ids_s5 <- hrs_long_fixed %>%
+ids_s5 <- hrs_flagged %>%
   filter(year >= baseline_start, year <= baseline_end,
          !is.na(age), age >= 50,
-         !is.na(dementia), dementia == 0,
+         dem_assessed, dementia == 0,
          !is.na(hearing_loss),
          !is.na(vision_overall)) %>%
   distinct(hhidpn)
@@ -273,10 +288,10 @@ ids_excl_s5 <- ids_s4 %>% anti_join(ids_s5, by = "hhidpn")
 dem_excl_s5 <- sum(all_ids %>% semi_join(ids_excl_s5, by = "hhidpn") %>% pull(ever_dem))
 
 # Step 6: Non-missing Frailty_status at baseline
-ids_s6 <- hrs_long_fixed %>%
+ids_s6 <- hrs_flagged %>%
   filter(year >= baseline_start, year <= baseline_end,
          !is.na(age), age >= 50,
-         !is.na(dementia), dementia == 0,
+         dem_assessed, dementia == 0,
          !is.na(hearing_loss),
          !is.na(vision_overall),
          !is.na(Frailty_status)) %>%
@@ -288,15 +303,25 @@ dem_excl_s6 <- sum(all_ids %>% semi_join(ids_excl_s6, by = "hhidpn") %>% pull(ev
 ids_excl_s7 <- ids_s6 %>% anti_join(eligible_ids, by = "hhidpn")
 dem_excl_s7 <- sum(all_ids %>% semi_join(ids_excl_s7, by = "hhidpn") %>% pull(ever_dem))
 
+# Guard: the exclusion flow must arrive at the final analytic cohort
+stopifnot(nrow(ids_s6) - nrow(ids_excl_s7) == nrow(eligible_ids))
+
+# ---- Assessed-wave panel (used for incident dementia and all follow-up) ----
+panel_assessed <- panel_df_eligible %>%
+  mutate(hhidpn = as.character(hhidpn), year = as.integer(year)) %>%
+  left_join(wave_flags %>% dplyr::select(hhidpn, year, dem_assessed),
+            by = c("hhidpn", "year")) %>%
+  filter(dem_assessed)
+
 # Incident dementia
-incident <- panel_df_eligible %>%
+incident <- panel_assessed %>%
   arrange(hhidpn, year) %>%
   group_by(hhidpn) %>%
   summarise(
     baseline_year  = first(baseline_year),
     last_year      = max(year),
-    ever_dem       = max(dementia, na.rm = TRUE),
-    first_dem_year = if (any(dementia == 1, na.rm = TRUE)) min(year[dementia == 1], na.rm = TRUE) else NA_integer_,  # NA-safe when dementia is missing
+    ever_dem       = as.integer(any(dementia == 1)),
+    first_dem_year = if (any(dementia == 1)) min(year[dementia == 1]) else NA_integer_,
     .groups = "drop"
   ) %>%
   mutate(incident = as.integer(ever_dem == 1 & first_dem_year > baseline_year))
@@ -313,7 +338,7 @@ cat(paste(rep("-", 105), collapse = ""), "\n")
 cat(sprintf("  0   %-60s  %7d  %7s  %d\n",
             "Total in hrs_long (after cummax)", n_total, "--", dem_total))
 cat(sprintf("  1   %-60s  %7d  -%5d  %d\n",
-            "With observation in 2004-2010", nrow(ids_s1), nrow(ids_excl_s1), dem_excl_s1))
+            "Interviewed in 2004-2010", nrow(ids_s1), nrow(ids_excl_s1), dem_excl_s1))
 cat(sprintf("  2   %-60s  %7d  -%5d  %d\n",
             "Age >= 50", nrow(ids_s2), nrow(ids_excl_s2), dem_excl_s2))
 cat(sprintf("  3a  %-60s  %7d  -%5d  %d\n",
@@ -348,15 +373,17 @@ fmt_mean_sd_2d <- function(x) sprintf("%.2f (%.2f)", mean(x, na.rm = TRUE), sd(x
 fmt_range      <- function(x) sprintf("%.0f-%.0f", min(x, na.rm = TRUE), max(x, na.rm = TRUE))
 
 # ---------- Follow-up time and incident dementia ----------
-# Person-time and incident dementia: censor at first dementia wave (or last observed wave)
-fu_tbl <- panel_df_eligible %>%
+# Assessed waves only (panel_assessed, built above). Follow-up ends at the
+# first wave with dementia (incident cases) or at the last valid dementia
+# assessment, whichever comes first.
+fu_tbl <- panel_assessed %>%
   arrange(hhidpn, year) %>%
   group_by(hhidpn) %>%
   summarise(
     baseline_year  = first(baseline_year),
-    last_year      = max(year),
-    ever_dem       = as.integer(any(dementia == 1, na.rm = TRUE)),
-    first_dem_year = if (any(dementia == 1, na.rm = TRUE)) min(year[dementia == 1], na.rm = TRUE) else NA_integer_,  # NA-safe when dementia is missing
+    last_year      = max(year),                       # last valid assessment
+    ever_dem       = as.integer(any(dementia == 1)),
+    first_dem_year = if (any(dementia == 1)) min(year[dementia == 1]) else NA_integer_,
     .groups = "drop"
   ) %>%
   mutate(
@@ -366,12 +393,23 @@ fu_tbl <- panel_df_eligible %>%
   )
 
 N <- nrow(baseline_df_eligible)
+stopifnot(nrow(fu_tbl) == N)
+
+# Person-wave observations: assessed waves up to the end of follow-up
+n_obs <- panel_assessed %>%
+  inner_join(fu_tbl %>% dplyr::select(hhidpn, end_year), by = "hhidpn") %>%
+  filter(year <= end_year) %>%
+  nrow()
 
 # Incidence rate per 100 person-years
 total_py        <- sum(fu_tbl$followup_yrs, na.rm = TRUE)
 n_incident      <- sum(fu_tbl$incident == 1)
 n_no_dementia   <- N - n_incident
 incidence_rate  <- 100 * n_incident / total_py
+
+cat("Panel rows (all scheduled waves):", fmt_n(nrow(panel_df_eligible)),
+    "| assessed waves:", fmt_n(nrow(panel_assessed)),
+    "| person-wave observations to end of follow-up:", fmt_n(n_obs), "\n")
 
 # ---------- Pre-compute counts ----------
 n_male     <- sum(baseline_df_eligible$Gender == 1, na.rm = TRUE)
@@ -463,6 +501,7 @@ cat(sprintf("  %-58s  %s\n", "No",  fmt_n_pct(n_vis0, N)))
 cat(sprintf("  %-58s  %s\n", "Yes", fmt_n_pct(n_vis1, N)))
 
 cat("\nFollow-up\n")
+cat(sprintf("  %-58s  %s\n", "Person-wave observations (assessed)", fmt_n(n_obs)))
 cat(sprintf("  %-58s  %s\n", "Time, years, mean (S.D.)",   fmt_mean_sd(fu_tbl$followup_yrs)))
 cat(sprintf("  %-58s  %s\n", "No dementia, n (%)",         fmt_n_pct(n_no_dementia, N)))
 cat(sprintf("  %-58s  %s\n", "Incident dementia, n (%)",   fmt_n_pct(n_incident, N)))
@@ -504,6 +543,7 @@ table1_df <- tibble::tribble(
   "Hearing impairment - Yes",                                    fmt_n_pct(n_hear1, N),
   "Vision impairment - No",                                      fmt_n_pct(n_vis0, N),
   "Vision impairment - Yes",                                     fmt_n_pct(n_vis1, N),
+  "Follow-up - Person-wave observations (assessed)",             fmt_n(n_obs),
   "Follow-up - Time, years, mean (S.D.)",                        fmt_mean_sd(fu_tbl$followup_yrs),
   "Follow-up - No dementia",                                     fmt_n_pct(n_no_dementia, N),
   "Follow-up - Incident dementia",                               fmt_n_pct(n_incident, N),
@@ -522,21 +562,27 @@ table2 <- fu_tbl %>%   # fu_tbl (built above) has baseline_year + incident
   summarise(
     n_participants = n(),
     n_incident     = sum(incident),
+    person_years   = sum(followup_yrs),
+    mean_fu        = mean(followup_yrs),
     .groups = "drop"
   ) %>%
   mutate(
-    pct_cohort    = round(100 * n_participants / sum(n_participants), 1),
-    pct_incident  = round(100 * n_incident / sum(n_incident), 1),
-    incidence_pct = round(100 * n_incident / n_participants, 2)
+    pct_cohort     = round(100 * n_participants / sum(n_participants), 1),
+    pct_incident   = round(100 * n_incident / sum(n_incident), 1),
+    incidence_pct  = round(100 * n_incident / n_participants, 2),
+    rate_per_100py = round(100 * n_incident / person_years, 2)
   )
 
 total_row <- tibble(
   baseline_year  = NA_integer_,
   n_participants = sum(table2$n_participants),
   n_incident     = sum(table2$n_incident),
+  person_years   = sum(table2$person_years),
+  mean_fu        = mean(fu_tbl$followup_yrs),
   pct_cohort     = 100,
   pct_incident   = 100,
-  incidence_pct  = round(100 * sum(table2$n_incident) / sum(table2$n_participants), 2)
+  incidence_pct  = round(100 * sum(table2$n_incident) / sum(table2$n_participants), 2),
+  rate_per_100py = round(100 * sum(table2$n_incident) / sum(table2$person_years), 2)
 )
 
 table2_full <- bind_rows(table2, total_row) %>%
@@ -546,22 +592,26 @@ cat("\n======================================================================\n"
 cat("TABLE 2: Baseline Year Distribution with Incident Dementia\n")
 cat("======================================================================\n\n")
 
-cat(sprintf("%-15s  %15s  %15s  %15s  %15s\n",
-            "Baseline Year", "Participants (n)", "% of Cohort", "Incident (n)", "% of Incidents"))
-cat(paste(rep("-", 85), collapse = ""), "\n")
+cat(sprintf("%-15s  %16s  %12s  %13s  %15s  %13s  %13s\n",
+            "Baseline Year", "Participants (n)", "% of Cohort", "Incident (n)",
+            "% of Incidents", "Mean FU (y)", "Person-years"))
+cat(paste(rep("-", 110), collapse = ""), "\n")
 
 for (i in seq_len(nrow(table2_full))) {
   row <- table2_full[i, ]
-  cat(sprintf("%-15s  %15s  %14.1f%%  %15s  %14.1f%%\n",
+  cat(sprintf("%-15s  %16s  %11.1f%%  %13s  %14.1f%%  %13.1f  %13s\n",
               row$baseline_year,
               format(row$n_participants, big.mark = ","),
               row$pct_cohort,
               format(row$n_incident, big.mark = ","),
-              row$pct_incident))
+              row$pct_incident,
+              row$mean_fu,
+              format(round(row$person_years), big.mark = ",")))
 }
 
-cat("\nNote: 2004 entrants dominate the cohort and contribute the majority of incident\n")
-cat("dementia cases, reflecting their longer follow-up window (up to 16 years).\n\n")
+cat("\nNote: follow-up ends at incident dementia or the last valid dementia\n")
+cat("assessment. Maximum possible follow-up is 16 years for 2004 entrants and\n")
+cat("10 years for 2010 entrants.\n\n")
 
 print(table2_full, n = Inf)
 
@@ -650,6 +700,7 @@ cat("Death join OK:", n_dead_panel, "person-waves |",
 
 # 1) Build interview-based dataset with time since baseline (NO age)
 ms_base <- panel_df_eligible %>%
+  filter(!is.na(dementia)) %>%
   mutate(
     hhidpn        = as.character(hhidpn),
     year          = as.integer(year),
@@ -1123,6 +1174,7 @@ cat("Death join OK:", n_dead_panel, "person-waves |",
 
 # 1) Build interview-based dataset with time since baseline
 ms_base_vis <- panel_df_eligible %>%
+  filter(!is.na(dementia)) %>%
   mutate(
     hhidpn        = as.character(hhidpn),
     year          = as.integer(year),

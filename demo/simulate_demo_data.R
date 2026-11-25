@@ -186,6 +186,14 @@ hrs_long <- hrs_long %>%
   filter(is.na(last_wave) | year <= last_wave) %>%
   dplyr::select(-died, -last_wave)
 
+# Langa-Weir 27-point cognition score, consistent with the dementia flag
+# (0-6 = dementia). Derived without random draws, so the other simulated
+# values are unaffected.
+hrs_long <- hrs_long %>%
+  mutate(cogtot27 = if_else(dementia == 1L, 4,
+                            pmin(27, pmax(7, round(22 - 0.2 * (age - 65))))),
+         .before = dementia)
+
 readr::write_csv(hrs_long, file.path(data_dir, "hrs_long.csv"))
 
 last_year <- hrs_long %>% group_by(hhidpn) %>% summarise(last = max(year), .groups = "drop")
